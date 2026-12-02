@@ -1,0 +1,131 @@
+pipeline {
+    agent any
+
+    options {
+        skipDefaultCheckout(true)
+        disableConcurrentBuilds()
+    }
+
+    parameters {
+        string(
+            name: 'IMAGE_BUILD_NUMBER',
+            defaultValue: '',
+            description: 'Upstream Build Job Number'
+        )
+
+        choice(
+            name: 'DEPLOY_ENV',
+            choices: ['dev', 'test', 'prod'],
+            description: 'Select deployment environment'
+        )
+    }
+
+    environment {
+        AWS_REGION = 'ap-southeast-2'
+        REGISTRY = '501634099654.dkr.ecr.ap-southeast-2.amazonaws.com'
+        S3_BUCKET = 'kustomize-devops-artifacts'
+        NAMESPACE = "kustomize-${params.DEPLOY_ENV}"
+    }
+
+    stages {
+
+        stage('Validate Parameter') {
+            steps {
+                script {
+                    if (!(params.IMAGE_BUILD_NUMBER ==~ /[0-9]+/)) {
+                        error 'Invalid upstream build number'
+                    }
+                }
+            }
+        }
+
+        stage('Download Kustomize Package') {
+            steps {
+                deleteDir()
+
+                sh '''
+                    aws s3 cp \
+                    s3://$S3_BUCKET/payment-app/kustomize-$IMAGE_BUILD_NUMBER.tar.gz \
+                    .
+                '''
+            }
+        }
+
+        stage('Extract Package') {
+            steps {
+                sh '''
+                    tar -xzf kustomize-$IMAGE_BUILD_NUMBER.tar.gz
+                '''
+            }
+        }
+
+        stage('Configure ECR Secret') {
+            steps {
+                sh '''
+                    set +x
+
+                    ECR_PASSWORD=$(aws ecr get-login-password --region "$AWS_REGION")
+
+                    kubectl create secret docker-registry ecr-secret \
+                    --docker-server="$REGISTRY" \
+                    --docker-username=AWS \
+                    --docker-password="$ECR_PASSWORD" \
+                    -n "$NAMESPACE" \
+                    --dry-run=client -o yaml > ecr-secret.yaml
+
+                    kubectl apply -f ecr-secret.yaml
+
+                    rm -f ecr-secret.yaml
+                '''
+            }
+        }
+
+        stage('Configure Image Pull Secret') {
+            steps {
+                sh '''
+                    kubectl patch serviceaccount default \
+                    -n "$NAMESPACE" \
+                    -p '{"imagePullSecrets":[{"name":"ecr-secret"}]}'
+                '''
+            }
+        }
+
+        stage('Deploy to Kubernetes') {
+            steps {
+                sh '''
+                    kubectl apply -k kustomize/overlays/$DEPLOY_ENV \
+                    -n "$NAMESPACE"
+                '''
+            }
+        }
+
+        stage('Verify Deployment') {
+            steps {
+                sh '''
+                    kubectl rollout status deployment/payment-app \
+                    -n "$NAMESPACE" --timeout=300s
+
+                    kubectl get deployments -n "$NAMESPACE"
+                    kubectl get pods -n "$NAMESPACE"
+                    kubectl get services -n "$NAMESPACE"
+                    kubectl get hpa -n "$NAMESPACE"
+                    kubectl get ingress -n "$NAMESPACE"
+                '''
+            }
+        }
+    }
+
+    post {
+        always {
+            sh 'rm -f ecr-secret.yaml'
+        }
+
+        success {
+            echo 'Deployment completed successfully!'
+        }
+
+        failure {
+            echo 'Deployment failed!'
+        }
+    }
+}
