@@ -1,0 +1,10 @@
+{
+  "name": "payment-app",
+  "version": "1.0.0",
+  "main": "app.js",
+  "scripts": {
+    "start": "node app.js",
+    "build": "node --check app.js",
+    "test": "node app.test.js"
+  }
+}

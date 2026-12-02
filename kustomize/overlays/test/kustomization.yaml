@@ -1,0 +1,14 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ../../base
+
+images:
+  - name: payment-app
+    newName: 501634099654.dkr.ecr.ap-southeast-2.amazonaws.com/payment-app
+    newTag: "kustomize"
+
+patches:
+  - path: hpa-patch.yaml
+  - path: ingress-patch.yaml
